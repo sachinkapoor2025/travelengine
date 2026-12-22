@@ -2,7 +2,20 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createSpeechRecognition, speechErrorMessage, type SpeechRecognitionLike } from "@/lib/speech";
+import {
+  canSpeakAloud,
+  createSpeechRecognition,
+  hasWakeWord,
+  joinSpeech,
+  speakAloud,
+  speechErrorMessage,
+  spokenSearchSummary,
+  stopSpeaking,
+  stripWakeWord,
+  unlockSpeech,
+  VOICE_PAUSE_MS,
+  type SpeechRecognitionLike,
+} from "@/lib/speech";
 import type {
   Booking,
   Quote,
@@ -18,6 +31,8 @@ const PROMPTS = [
   "Family package in Singapore",
 ];
 
+type VoicePhase = "off" | "wake" | "capture";
+
 export function TravelApp() {
   const [query, setQuery] = useState(PROMPTS[0]);
   const [loading, setLoading] = useState(false);
@@ -30,11 +45,25 @@ export function TravelApp() {
   const [quotingId, setQuotingId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("off");
+  const [pauseLeft, setPauseLeft] = useState<number | null>(null);
   const [speechSupported, setSpeechSupported] = useState(true);
+  const [speaking, setSpeaking] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState(true);
   const resultsRef = useRef<HTMLElement | null>(null);
   const quoteRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const spokenQueryRef = useRef("");
+  const lastResultRef = useRef<SearchResponse | null>(null);
+  const voicePhaseRef = useRef<VoicePhase>("off");
+  const captureBaseRef = useRef("");
+  const captureQueryRef = useRef("");
+  const sessionTranscriptRef = useRef("");
+  const consumedSessionRef = useRef("");
+  const pauseTimerRef = useRef<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+  const ignoreSpeechRef = useRef(false);
+  const loadingRef = useRef(false);
+  const runSearchRef = useRef<(nextQuery?: string) => Promise<void>>(async () => undefined);
 
   useEffect(() => {
     fetch("/api/memory")
@@ -49,7 +78,13 @@ export function TravelApp() {
   }, [quote]);
 
   useEffect(() => {
-    return () => recognitionRef.current?.stop();
+    return () => {
+      voicePhaseRef.current = "off";
+      ignoreSpeechRef.current = true;
+      clearPauseTimers(false);
+      recognitionRef.current?.stop();
+      stopSpeaking();
+    };
   }, []);
 
   const offers = useMemo(() => {
@@ -57,7 +92,165 @@ export function TravelApp() {
     return [...result.sponsored, ...result.results];
   }, [result]);
 
+  function setPhase(next: VoicePhase) {
+    voicePhaseRef.current = next;
+    setVoicePhase(next);
+    setListening(next !== "off");
+  }
+
+  function clearPauseTimers(updateUi = true) {
+    if (pauseTimerRef.current != null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+    if (countdownTimerRef.current != null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    if (updateUi) setPauseLeft(null);
+  }
+
+  function freshSessionSpeech(session: string) {
+    const consumed = consumedSessionRef.current;
+    if (consumed && session.toLowerCase().startsWith(consumed.toLowerCase())) {
+      return session.slice(consumed.length).trim();
+    }
+    return session;
+  }
+
+  function restartRecognition() {
+    if (voicePhaseRef.current === "off" || ignoreSpeechRef.current) return;
+    try {
+      recognitionRef.current?.start();
+    } catch {
+      // Recognition is already running.
+    }
+  }
+
+  function resumeWakeListening() {
+    ignoreSpeechRef.current = false;
+    captureBaseRef.current = "";
+    captureQueryRef.current = "";
+    sessionTranscriptRef.current = "";
+    consumedSessionRef.current = "";
+    clearPauseTimers();
+    if (voicePhaseRef.current === "off") return;
+    setPhase("wake");
+    restartRecognition();
+  }
+
+  function pauseListeningForOutput() {
+    ignoreSpeechRef.current = true;
+    clearPauseTimers();
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Recognition may already be stopped.
+    }
+  }
+
+  function armPauseTimer() {
+    clearPauseTimers();
+    const startedAt = Date.now();
+    setPauseLeft(Math.ceil(VOICE_PAUSE_MS / 1000));
+    countdownTimerRef.current = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((VOICE_PAUSE_MS - (Date.now() - startedAt)) / 1000));
+      setPauseLeft(remaining);
+    }, 250);
+    pauseTimerRef.current = window.setTimeout(() => {
+      const spoken = captureQueryRef.current.trim();
+      clearPauseTimers();
+      if (!spoken || loadingRef.current) return;
+      pauseListeningForOutput();
+      void runSearchRef.current(spoken);
+    }, VOICE_PAUSE_MS);
+  }
+
+  function beginCapture(initialQuery: string) {
+    captureBaseRef.current = initialQuery;
+    captureQueryRef.current = initialQuery;
+    consumedSessionRef.current = sessionTranscriptRef.current;
+    setPhase("capture");
+    if (initialQuery) {
+      setQuery(initialQuery);
+      armPauseTimer();
+    } else {
+      clearPauseTimers();
+    }
+  }
+
+  function handleSpeechResult(event: { results: ArrayLike<{ 0: { transcript: string } }> }) {
+    if (ignoreSpeechRef.current || voicePhaseRef.current === "off" || loadingRef.current) return;
+
+    const session = Array.from(event.results)
+      .map((result) => result[0]?.transcript ?? "")
+      .join(" ")
+      .trim();
+    sessionTranscriptRef.current = session;
+    if (!session) return;
+
+    if (voicePhaseRef.current === "wake") {
+      const heard = joinSpeech(captureBaseRef.current, session);
+      if (!hasWakeWord(heard) && !hasWakeWord(session)) return;
+      beginCapture(stripWakeWord(heard) || stripWakeWord(session));
+      return;
+    }
+
+    const fresh = freshSessionSpeech(session);
+    if (hasWakeWord(fresh) && !stripWakeWord(fresh)) {
+      beginCapture("");
+      return;
+    }
+
+    const nextQuery = stripWakeWord(joinSpeech(captureBaseRef.current, fresh));
+    captureQueryRef.current = nextQuery;
+    if (!nextQuery) return;
+    setQuery(nextQuery);
+    armPauseTimer();
+  }
+
+  function speakResults(data: SearchResponse) {
+    lastResultRef.current = data;
+    if (!canSpeakAloud()) {
+      setTtsSupported(false);
+      setSpeaking(false);
+      resumeWakeListening();
+      return;
+    }
+    setSpeaking(true);
+    const started = speakAloud(spokenSearchSummary(data), () => {
+      setSpeaking(false);
+      resumeWakeListening();
+    });
+    if (!started) {
+      setSpeaking(false);
+      resumeWakeListening();
+    }
+  }
+
+  function hearResults() {
+    const data = lastResultRef.current ?? result;
+    if (!data) return;
+    pauseListeningForOutput();
+    unlockSpeech();
+    speakResults(data);
+  }
+
+  function silenceResults() {
+    stopSpeaking();
+    setSpeaking(false);
+  }
+
+  function stopSpeakingAndListen() {
+    silenceResults();
+    resumeWakeListening();
+  }
+
   async function runSearch(nextQuery = query) {
+    unlockSpeech();
+    silenceResults();
+    pauseListeningForOutput();
+    loadingRef.current = true;
     setLoading(true);
     setError(null);
     setQuote(null);
@@ -72,15 +265,22 @@ export function TravelApp() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Search failed");
       setResult(data);
+      speakResults(data);
       window.requestAnimationFrame(() => {
         resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Search failed");
+      resumeWakeListening();
     } finally {
+      loadingRef.current = false;
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    runSearchRef.current = runSearch;
+  });
 
   async function toggleConsent() {
     const consent = !memory?.consent;
@@ -140,50 +340,76 @@ export function TravelApp() {
   }
 
   function stopListening() {
-    recognitionRef.current?.stop();
-    setListening(false);
+    setPhase("off");
+    ignoreSpeechRef.current = true;
+    clearPauseTimers();
+    captureBaseRef.current = "";
+    captureQueryRef.current = "";
+    sessionTranscriptRef.current = "";
+    consumedSessionRef.current = "";
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Recognition may already be stopped.
+    }
   }
 
   function startListening() {
-    if (listening) {
+    if (voicePhaseRef.current !== "off") {
       stopListening();
       return;
     }
 
-    const recognition = createSpeechRecognition();
+    silenceResults();
+    unlockSpeech();
+
+    const recognition = recognitionRef.current ?? createSpeechRecognition();
     if (!recognition) {
       setSpeechSupported(false);
       setError("Speaking is not available in this browser. Type the trip instead.");
       return;
     }
 
-    spokenQueryRef.current = "";
     recognition.lang = navigator.language || "en-US";
     recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((result) => result[0]?.transcript ?? "")
-        .join(" ")
-        .trim();
-      if (!transcript) return;
-      setQuery(transcript);
-      spokenQueryRef.current = transcript;
-    };
+    recognition.continuous = true;
+    recognition.onresult = handleSpeechResult;
     recognition.onerror = (event) => {
-      setListening(false);
-      if (event.error !== "aborted") setError(speechErrorMessage(event.error));
+      if (event.error === "aborted" || event.error === "no-speech") return;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        stopListening();
+        setError(speechErrorMessage(event.error));
+        return;
+      }
+      setError(speechErrorMessage(event.error));
     };
     recognition.onend = () => {
-      setListening(false);
-      const spoken = spokenQueryRef.current.trim();
-      if (spoken) void runSearch(spoken);
+      if (voicePhaseRef.current === "wake") {
+        captureBaseRef.current = joinSpeech(
+          captureBaseRef.current,
+          sessionTranscriptRef.current,
+        ).slice(-120);
+      }
+      if (voicePhaseRef.current === "capture") {
+        captureBaseRef.current = stripWakeWord(
+          joinSpeech(captureBaseRef.current, freshSessionSpeech(sessionTranscriptRef.current)),
+        );
+        captureQueryRef.current = captureBaseRef.current;
+      }
+      sessionTranscriptRef.current = "";
+      consumedSessionRef.current = "";
+      restartRecognition();
     };
 
     recognitionRef.current = recognition;
+    ignoreSpeechRef.current = false;
+    captureBaseRef.current = "";
+    captureQueryRef.current = "";
+    sessionTranscriptRef.current = "";
+    consumedSessionRef.current = "";
     setError(null);
-    setListening(true);
-    recognition.start();
+    setPhase("wake");
+    restartRecognition();
   }
 
   async function downloadItinerary() {
@@ -264,7 +490,9 @@ export function TravelApp() {
           <label className="text-sm text-[var(--muted)]" htmlFor="trip-query">
             Describe the trip
           </label>
-          <p className="mt-1 text-sm text-[var(--muted)]">Type the trip, or tap Speak and say it.</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            Type the trip, or tap Speak and say Hi Travy. I wait for a 5 second pause before searching, then speak what I find.
+          </p>
           <textarea
             id="trip-query"
             value={query}
@@ -272,9 +500,16 @@ export function TravelApp() {
             rows={3}
             className="mt-3 w-full resize-none rounded-2xl border border-[var(--line)] bg-[var(--panel-2)] px-4 py-3 text-lg outline-none focus:border-[var(--gold)]"
           />
-          {listening ? (
+          {voicePhase === "wake" ? (
             <p className="mt-2 text-sm text-[var(--gold-2)]" aria-live="polite">
-              Listening… say where you want to go.
+              Listening for Hi Travy. Say Hi Travy, then tell me the trip.
+            </p>
+          ) : null}
+          {voicePhase === "capture" ? (
+            <p className="mt-2 text-sm text-[var(--gold-2)]" aria-live="polite">
+              {pauseLeft != null
+                ? `Listening… searching in ${pauseLeft} second${pauseLeft === 1 ? "" : "s"} if you stay quiet.`
+                : "Listening… say the trip. I will search after a 5 second pause."}
             </p>
           ) : null}
           <div className="mt-3 flex flex-wrap gap-2">
@@ -284,6 +519,7 @@ export function TravelApp() {
                 type="button"
                 onClick={() => {
                   setQuery(prompt);
+                  unlockSpeech();
                   void runSearch(prompt);
                 }}
                 className="rounded-full border border-[var(--line)] px-3 py-1.5 text-sm text-[var(--muted)] hover:border-[var(--gold)] hover:text-[var(--cream)]"
@@ -296,7 +532,7 @@ export function TravelApp() {
             <button
               type="button"
               onClick={() => void runSearch()}
-              disabled={loading || listening}
+              disabled={loading}
               className="rounded-full bg-[var(--button)] px-5 py-2.5 font-medium text-[var(--ink)] disabled:opacity-60"
             >
               {loading ? "Searching sandbox inventory…" : "Search TRAVLS"}
@@ -304,7 +540,7 @@ export function TravelApp() {
             <button
               type="button"
               onClick={startListening}
-              disabled={loading || !speechSupported}
+              disabled={!speechSupported}
               aria-pressed={listening}
               className={`rounded-full border px-5 py-2.5 font-medium disabled:opacity-60 ${
                 listening
@@ -312,11 +548,15 @@ export function TravelApp() {
                   : "border-[var(--line)] text-[var(--ink)]"
               }`}
             >
-              {listening ? "Stop listening" : "Speak"}
+              {listening ? "Stop voice" : "Speak"}
             </button>
+            <p className="self-center text-sm text-[var(--muted)]">Say Hi Travy to talk with me</p>
           </div>
           {!speechSupported ? (
             <p className="mt-2 text-sm text-[var(--muted)]">This browser cannot listen. Type the trip instead.</p>
+          ) : null}
+          {!ttsSupported ? (
+            <p className="mt-2 text-sm text-[var(--muted)]">This browser cannot speak the results. Read them on the page.</p>
           ) : null}
           {error ? <p className="mt-3 text-sm text-[var(--danger)]">{error}</p> : null}
         </div>
@@ -353,10 +593,35 @@ export function TravelApp() {
                 <p className="mt-1 text-sm text-[var(--muted)]">{result.inventoryLabel}</p>
                 {result.notice ? <p className="mt-2 text-sm text-[var(--gold-2)]">{result.notice}</p> : null}
                 {error ? <p className="mt-2 text-sm text-[var(--danger)]">{error}</p> : null}
+                {speaking ? (
+                  <p className="mt-2 text-sm text-[var(--gold-2)]" aria-live="polite">
+                    TRAVLS is speaking what it found.
+                  </p>
+                ) : null}
               </div>
-              <p className="text-sm text-[var(--muted)]">
-                {result.intent.travelers === 1 ? "1 traveller" : `${result.intent.travelers} travellers`}
-              </p>
+              <div className="flex flex-col items-end gap-2">
+                <p className="text-sm text-[var(--muted)]">
+                  {result.intent.travelers === 1 ? "1 traveller" : `${result.intent.travelers} travellers`}
+                </p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={hearResults}
+                    disabled={!ttsSupported || speaking}
+                    className="rounded-full border border-[var(--line)] px-3 py-1.5 text-sm disabled:opacity-60"
+                  >
+                    Hear results
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopSpeakingAndListen}
+                    disabled={!speaking}
+                    className="rounded-full border border-[var(--line)] px-3 py-1.5 text-sm disabled:opacity-60"
+                  >
+                    Stop speaking
+                  </button>
+                </div>
+              </div>
             </div>
             <div className="grid gap-3">
               {offers.map((offer) => (

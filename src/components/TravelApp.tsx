@@ -27,6 +27,7 @@ export function TravelApp() {
   const [booking, setBooking] = useState<Booking | null>(null);
   const [selected, setSelected] = useState<TravelOffer | null>(null);
   const [quotingId, setQuotingId] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const resultsRef = useRef<HTMLElement | null>(null);
   const quoteRef = useRef<HTMLDivElement | null>(null);
 
@@ -129,6 +130,39 @@ export function TravelApp() {
     setBooking(data);
   }
 
+  async function downloadItinerary() {
+    if (!result) return;
+    setDownloading(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/itinerary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          intent: result.intent,
+          itinerary: result.itinerary,
+          offers: [...result.sponsored, ...result.results],
+        }),
+      });
+      if (!response.ok) {
+        const data = (await response.json()) as { error?: string };
+        throw new Error(data.error || "Could not download the itinerary");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const destination = (result.intent.destinationName ?? "trip").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      link.href = url;
+      link.download = `travls-${destination}-itinerary.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not download the itinerary");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   async function confirmPayment() {
     if (!booking) return;
     const response = await fetch("/api/pay", {
@@ -147,11 +181,16 @@ export function TravelApp() {
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-5 py-6 md:px-8">
       <header className="flex items-center justify-between gap-4 border-b border-[var(--line)] pb-5">
-        <div>
-          <p className="text-xs tracking-[0.28em] text-[var(--gold)]">TRAVLS</p>
-          <h1 className="font-[family-name:var(--font-fraunces)] text-3xl md:text-4xl">
-            Ask for the trip. Approve the booking.
-          </h1>
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--gold)] text-sm font-semibold tracking-[0.18em] text-white">
+            T
+          </div>
+          <div>
+            <p className="text-xs tracking-[0.28em] text-[var(--gold)]">TRAVLS</p>
+            <h1 className="font-[family-name:var(--font-fraunces)] text-3xl md:text-4xl">
+              Ask for the trip. Approve the booking.
+            </h1>
+          </div>
         </div>
         <nav className="flex items-center gap-3 text-sm text-[var(--muted)]">
           <Link href="/agents" className="rounded-full border border-[var(--line)] px-3 py-1.5 hover:text-[var(--cream)]">
@@ -328,13 +367,31 @@ export function TravelApp() {
 
           <div className="space-y-4">
             <div className="rounded-[28px] border border-[var(--line)] bg-[var(--panel)] p-5">
-              <h2 className="font-[family-name:var(--font-fraunces)] text-2xl">Itinerary</h2>
-              <ol className="mt-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <h2 className="font-[family-name:var(--font-fraunces)] text-2xl">Itinerary</h2>
+                <button
+                  type="button"
+                  onClick={() => void downloadItinerary()}
+                  disabled={downloading}
+                  className="rounded-full bg-[var(--button)] px-3 py-1.5 text-sm font-medium text-[var(--ink)] disabled:opacity-60"
+                >
+                  {downloading ? "Preparing PDF…" : "Download PDF"}
+                </button>
+              </div>
+              <ol className="mt-4 space-y-4">
                 {result.itinerary.map((day) => (
                   <li key={day.day}>
                     <p className="text-sm text-[var(--gold)]">Day {day.day}</p>
                     <p>{day.title}</p>
-                    <p className="text-sm text-[var(--muted)]">{day.plan}</p>
+                    {day.morning || day.afternoon || day.evening ? (
+                      <div className="mt-1 space-y-1 text-sm text-[var(--muted)]">
+                        {day.morning ? <p>Morning: {day.morning}</p> : null}
+                        {day.afternoon ? <p>Afternoon: {day.afternoon}</p> : null}
+                        {day.evening ? <p>Evening: {day.evening}</p> : null}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-[var(--muted)]">{day.plan}</p>
+                    )}
                   </li>
                 ))}
               </ol>

@@ -48,6 +48,9 @@ export interface ItineraryDay {
   day: number;
   title: string;
   plan: string;
+  morning?: string;
+  afternoon?: string;
+  evening?: string;
 }
 
 export interface SearchResponse {

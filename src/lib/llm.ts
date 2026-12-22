@@ -91,17 +91,33 @@ export async function generateItinerary(
 
   try {
     const parsed = await completeJson(
-      `Create a realistic ${days}-day travel itinerary as JSON: {"days":[{"day":1,"title":"...","plan":"..."}]}. Use the traveller's request and the destination. Keep each plan to one or two sentences. Do not invent live prices or claim a booking is confirmed.`,
+      `Create a realistic ${days}-day travel itinerary as JSON: {"days":[{"day":1,"title":"...","morning":"...","afternoon":"...","evening":"...","plan":"..."}]}. Use the traveller's request and the destination. Keep each slot to one sentence. Do not invent live prices or claim a booking is confirmed.`,
       `Request: ${query}\nDestination: ${destinationName}\nDays: ${days}`,
     );
     const rawDays = parsed?.days ?? parsed?.itinerary;
     const items = Array.isArray(rawDays) ? rawDays : [];
     const itinerary = items
       .map((item, index) => {
-        const day = item as { day?: number; title?: string; plan?: string; summary?: string };
-        const plan = day.plan || day.summary;
+        const day = item as {
+          day?: number;
+          title?: string;
+          plan?: string;
+          summary?: string;
+          morning?: string;
+          afternoon?: string;
+          evening?: string;
+        };
+        const plan = day.plan || day.summary || [day.morning, day.afternoon, day.evening].filter(Boolean).join(" ");
         if (!day.title || !plan) return undefined;
-        return { day: day.day || index + 1, title: day.title, plan };
+        const itineraryDay: ItineraryDay = {
+          day: day.day || index + 1,
+          title: day.title,
+          plan,
+          morning: day.morning,
+          afternoon: day.afternoon,
+          evening: day.evening,
+        };
+        return itineraryDay;
       })
       .filter((item): item is ItineraryDay => Boolean(item))
       .slice(0, days);

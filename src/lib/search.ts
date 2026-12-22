@@ -1,10 +1,10 @@
 import { cityByCode, placeName } from "./cities";
 import { generateDestinationInventory, INVENTORY } from "./inventory";
+import { buildItinerary } from "./itinerary";
 import { generateItinerary, resolveIntent } from "./llm";
 import { SANDBOX_REWARDS } from "./rewards";
 import type {
   Attribution,
-  ItineraryDay,
   SearchResponse,
   TravelOffer,
   TravelerMemory,
@@ -23,36 +23,6 @@ function scoreOffer(offer: TravelOffer, destination: string | undefined, interes
   }
   if (offer.type === "package") score += 4;
   return score;
-}
-
-const NORWAY_DAYS = [
-  ["Arrive in Oslo", "Land in Oslo, walk the harbour, and keep the first evening light."],
-  ["Oslo museums and waterfront", "See the Opera House, Aker Brygge, and one museum without rushing."],
-  ["Oslo to the fjords", "Take the scenic rail west and settle into a fjord town for the night."],
-  ["Fjord cruise day", "Spend the day on the water, with short walks in the villages along the route."],
-  ["Bergen harbour and viewpoints", "Walk Bryggen, ride the funicular, and keep dinner close to the harbour."],
-  ["Slow scenic day", "Leave space for weather, a short hike, or a second fjord viewpoint."],
-  ["Depart Norway", "Return toward Oslo or Bergen airport and leave with a wide buffer."],
-];
-
-function buildItinerary(destination: string | undefined, destinationName: string | undefined, nights = 3): ItineraryDay[] {
-  const place = destinationName ?? (destination ? placeName(destination) : undefined) ?? "your destination";
-  const days = Math.min(Math.max(nights, 2), 10);
-  return Array.from({ length: days }, (_, index) => {
-    if (destination === "OSL" && NORWAY_DAYS[index]) {
-      return { day: index + 1, title: NORWAY_DAYS[index][0], plan: NORWAY_DAYS[index][1] };
-    }
-    return {
-      day: index + 1,
-      title: index === 0 ? `Arrive in ${place}` : index === days - 1 ? `Depart ${place}` : `${place} day ${index + 1}`,
-      plan:
-        index === 0
-          ? `Arrive in ${place}, settle in, and keep the first evening light.`
-          : index === days - 1
-            ? `Leave a buffer for the journey home from ${place}.`
-            : `A paced day in ${place}: one local highlight, unhurried meals, and time to wander.`,
-    };
-  });
 }
 
 function inventoryForSearch(destination: string, destinationName: string, origin?: string, nights?: number): TravelOffer[] {

@@ -6,9 +6,15 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "env:encrypt-openai": "node scripts/encrypt-openai-key.mjs"
+  },
+  "overrides": {
+    "@next/env": "npm:@dotenvx/next-env@^3.0.0"
   },
   "dependencies": {
+    "@dotenvx/dotenvx": "^2.38.2",
+    "@dotenvx/next-env": "^3.1.11",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"

@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { cityByCode } from "@/lib/cities";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Booking,
   Quote,
@@ -27,6 +26,9 @@ export function TravelApp() {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [booking, setBooking] = useState<Booking | null>(null);
   const [selected, setSelected] = useState<TravelOffer | null>(null);
+  const [quotingId, setQuotingId] = useState<string | null>(null);
+  const resultsRef = useRef<HTMLElement | null>(null);
+  const quoteRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetch("/api/memory")
@@ -34,6 +36,11 @@ export function TravelApp() {
       .then(setMemory)
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!quote) return;
+    quoteRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [quote]);
 
   const offers = useMemo(() => {
     if (!result) return [];
@@ -55,6 +62,9 @@ export function TravelApp() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Search failed");
       setResult(data);
+      window.requestAnimationFrame(() => {
+        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Search failed");
     } finally {
@@ -79,20 +89,29 @@ export function TravelApp() {
   async function requestQuote(offer: TravelOffer) {
     setSelected(offer);
     setBooking(null);
-    const response = await fetch("/api/quote", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        offerId: offer.id,
-        travelers: result?.intent.travelers ?? 1,
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      setError(data.error || "Could not quote");
-      return;
+    setQuote(null);
+    setError(null);
+    setQuotingId(offer.id);
+    try {
+      const response = await fetch("/api/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          offerId: offer.id,
+          travelers: result?.intent.travelers ?? 1,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || "Could not quote");
+        return;
+      }
+      setQuote(data);
+    } catch {
+      setError("Could not quote");
+    } finally {
+      setQuotingId(null);
     }
-    setQuote(data);
   }
 
   async function approveBooking() {
@@ -105,6 +124,21 @@ export function TravelApp() {
     const data = await response.json();
     if (!response.ok) {
       setError(data.error || "Booking could not start");
+      return;
+    }
+    setBooking(data);
+  }
+
+  async function confirmPayment() {
+    if (!booking) return;
+    const response = await fetch("/api/pay", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bookingId: booking.id, paymentId: booking.payment.id }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      setError(data.error || "Crypto payment could not be confirmed");
       return;
     }
     setBooking(data);
@@ -140,7 +174,7 @@ export function TravelApp() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             rows={3}
-            className="mt-3 w-full resize-none rounded-2xl border border-[var(--line)] bg-[var(--ink)] px-4 py-3 text-lg outline-none focus:border-[var(--gold)]"
+            className="mt-3 w-full resize-none rounded-2xl border border-[var(--line)] bg-[var(--panel-2)] px-4 py-3 text-lg outline-none focus:border-[var(--gold)]"
           />
           <div className="mt-3 flex flex-wrap gap-2">
             {PROMPTS.map((prompt) => (
@@ -161,7 +195,7 @@ export function TravelApp() {
             type="button"
             onClick={() => void runSearch()}
             disabled={loading}
-            className="mt-5 rounded-full bg-[var(--gold)] px-5 py-2.5 font-medium text-[var(--ink)] disabled:opacity-60"
+            className="mt-5 rounded-full bg-[var(--button)] px-5 py-2.5 font-medium text-[var(--ink)] disabled:opacity-60"
           >
             {loading ? "Searching sandbox inventory…" : "Search TRAVLS"}
           </button>
@@ -188,16 +222,18 @@ export function TravelApp() {
       </section>
 
       {result ? (
-        <section className="mt-8 grid gap-6 lg:grid-cols-[1.4fr_0.8fr]">
+        <section ref={resultsRef} className="mt-8 grid gap-6 lg:grid-cols-[1.4fr_0.8fr]">
           <div>
             <div className="mb-4 flex items-end justify-between gap-3">
               <div>
                 <h2 className="font-[family-name:var(--font-fraunces)] text-3xl">
                   {result.intent.destination
-                    ? `Options for ${cityByCode(result.intent.destination)?.name ?? result.intent.destination}`
+                    ? `Options for ${result.intent.destinationName ?? result.intent.destination}`
                     : "Open trip ideas"}
                 </h2>
                 <p className="mt-1 text-sm text-[var(--muted)]">{result.inventoryLabel}</p>
+                {result.notice ? <p className="mt-2 text-sm text-[var(--gold-2)]">{result.notice}</p> : null}
+                {error ? <p className="mt-2 text-sm text-[var(--danger)]">{error}</p> : null}
               </div>
               <p className="text-sm text-[var(--muted)]">
                 {result.intent.travelers === 1 ? "1 traveller" : `${result.intent.travelers} travellers`}
@@ -207,33 +243,84 @@ export function TravelApp() {
               {offers.map((offer) => (
                 <article
                   key={offer.id}
-                  className="rounded-3xl border border-[var(--line)] bg-[var(--panel)] p-4 md:flex md:items-center md:justify-between"
+                  className={`rounded-3xl border bg-[var(--panel)] p-4 ${
+                    selected?.id === offer.id ? "border-[var(--gold)]" : "border-[var(--line)]"
+                  }`}
                 >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[var(--panel-2)] px-2 py-0.5 text-xs uppercase tracking-wide text-[var(--gold)]">
-                        {offer.type}
-                      </span>
-                      {offer.sponsored ? (
-                        <span className="rounded-full bg-[var(--gold)]/15 px-2 py-0.5 text-xs text-[var(--gold-2)]">
-                          Sponsored · {offer.sponsorName}
+                  <div className="md:flex md:items-center md:justify-between">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-[var(--panel-2)] px-2 py-0.5 text-xs uppercase tracking-wide text-[var(--gold)]">
+                          {offer.type}
                         </span>
-                      ) : null}
+                        {offer.sponsored ? (
+                          <span className="rounded-full bg-[var(--gold)]/15 px-2 py-0.5 text-xs text-[var(--gold-2)]">
+                            Sponsored · {offer.sponsorName}
+                          </span>
+                        ) : null}
+                      </div>
+                      <h3 className="mt-2 text-xl">{offer.title}</h3>
+                      <p className="text-sm text-[var(--muted)]">{offer.subtitle}</p>
+                      <p className="mt-2 max-w-xl text-sm leading-6 text-[var(--muted)]">{offer.summary}</p>
                     </div>
-                    <h3 className="mt-2 text-xl">{offer.title}</h3>
-                    <p className="text-sm text-[var(--muted)]">{offer.subtitle}</p>
-                    <p className="mt-2 max-w-xl text-sm leading-6 text-[var(--muted)]">{offer.summary}</p>
+                    <div className="mt-4 flex items-center gap-3 md:mt-0 md:flex-col md:items-end">
+                      <p className="text-2xl text-[var(--gold-2)]">{offer.price} USDT</p>
+                      <p className="text-xs text-[var(--muted)]">${offer.price} reference</p>
+                      <button
+                        type="button"
+                        onClick={() => void requestQuote(offer)}
+                        disabled={quotingId === offer.id}
+                        className="rounded-full border border-[var(--gold)] px-4 py-2 text-sm text-[var(--gold-2)] disabled:opacity-60"
+                      >
+                        {quotingId === offer.id ? "Quoting…" : quote && selected?.id === offer.id ? "Quoted" : "Quote"}
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-4 flex items-center gap-3 md:mt-0 md:flex-col md:items-end">
-                    <p className="text-2xl text-[var(--gold-2)]">${offer.price}</p>
-                    <button
-                      type="button"
-                      onClick={() => void requestQuote(offer)}
-                      className="rounded-full border border-[var(--gold)] px-4 py-2 text-sm text-[var(--gold-2)]"
-                    >
-                      Quote
-                    </button>
-                  </div>
+                  {quote && selected?.id === offer.id ? (
+                    <div ref={quoteRef} className="mt-4 rounded-[24px] border border-[var(--gold)]/40 bg-[var(--panel-2)] p-5">
+                      <h2 className="font-[family-name:var(--font-fraunces)] text-2xl">Approval</h2>
+                      <p className="mt-2 text-sm text-[var(--muted)]">
+                        {selected.title} · {quote.travelers === 1 ? "1 traveller" : `${quote.travelers} travellers`}
+                      </p>
+                      <p className="mt-2 text-3xl text-[var(--gold-2)]">{quote.crypto.amount} USDT</p>
+                      <p className="text-sm text-[var(--muted)]">
+                        ${quote.price} reference · {quote.crypto.network}
+                      </p>
+                      <p className="mt-2 text-sm text-[var(--muted)]">
+                        Booking starts only after you approve. Settlement uses the sandbox crypto gateway in USDT on BNB Smart Chain.
+                      </p>
+                      {booking ? (
+                        <div className="mt-4 space-y-3">
+                          <p className="text-sm text-[var(--teal)]">
+                            Booking approved. Agent {booking.attribution.agentId} is attributed to this request.
+                          </p>
+                          <p className="text-sm text-[var(--muted)]">{booking.payment.label}</p>
+                          <p className="break-all text-sm">
+                            Pay {booking.payment.amount} {booking.payment.asset} to {booking.payment.depositAddress}
+                          </p>
+                          {booking.status === "paid_sandbox" ? (
+                            <p className="text-sm text-[var(--teal)]">Sandbox crypto payment confirmed. No live funds moved.</p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void confirmPayment()}
+                              className="rounded-full bg-[var(--button)] px-4 py-2 text-sm font-medium text-[var(--ink)]"
+                            >
+                              Confirm sandbox USDT payment
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void approveBooking()}
+                          className="mt-4 rounded-full bg-[var(--button)] px-4 py-2 text-sm font-medium text-[var(--ink)]"
+                        >
+                          Approve and open crypto checkout
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
                 </article>
               ))}
             </div>
@@ -265,32 +352,6 @@ export function TravelApp() {
                 ))}
               </ul>
             </div>
-
-            {quote && selected ? (
-              <div className="rounded-[28px] border border-[var(--gold)]/40 bg-[var(--panel)] p-5">
-                <h2 className="font-[family-name:var(--font-fraunces)] text-2xl">Approval</h2>
-                <p className="mt-2 text-sm text-[var(--muted)]">
-                  {selected.title} · {quote.travelers === 1 ? "1 traveller" : `${quote.travelers} travellers`}
-                </p>
-                <p className="mt-2 text-3xl text-[var(--gold-2)]">${quote.price}</p>
-                <p className="mt-2 text-sm text-[var(--muted)]">
-                  Booking starts only after you approve. This sandbox flow does not charge a card or write to a live ledger.
-                </p>
-                {booking ? (
-                  <p className="mt-4 text-sm text-[var(--teal)]">
-                    Sandbox booking initiated. Agent {booking.attribution.agentId} is attributed to this request.
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void approveBooking()}
-                    className="mt-4 rounded-full bg-[var(--gold)] px-4 py-2 text-sm font-medium text-[var(--ink)]"
-                  >
-                    Approve sandbox booking
-                  </button>
-                )}
-              </div>
-            ) : null}
           </div>
         </section>
       ) : null}

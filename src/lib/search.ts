@@ -1,6 +1,6 @@
-import { cityByCode } from "./cities";
-import { INVENTORY } from "./inventory";
-import { parseIntent } from "./nlu";
+import { cityByCode, placeName } from "./cities";
+import { generateDestinationInventory, INVENTORY } from "./inventory";
+import { generateItinerary, resolveIntent } from "./llm";
 import { SANDBOX_REWARDS } from "./rewards";
 import type {
   Attribution,
@@ -25,29 +25,59 @@ function scoreOffer(offer: TravelOffer, destination: string | undefined, interes
   return score;
 }
 
-function buildItinerary(destination: string | undefined, nights = 3): ItineraryDay[] {
-  const city = destination ? cityByCode(destination) : undefined;
-  const place = city?.name ?? "your destination";
-  return Array.from({ length: Math.min(Math.max(nights, 2), 6) }, (_, index) => ({
-    day: index + 1,
-    title: index === 0 ? `Arrive in ${place}` : index === nights - 1 ? `Depart ${place}` : `${place} day ${index + 1}`,
-    plan:
-      index === 0
-        ? `Settle in, take a short neighbourhood walk, and keep the evening light.`
-        : `A paced day in ${place}: one anchor experience, unhurried meals, and time to wander.`,
-  }));
+const NORWAY_DAYS = [
+  ["Arrive in Oslo", "Land in Oslo, walk the harbour, and keep the first evening light."],
+  ["Oslo museums and waterfront", "See the Opera House, Aker Brygge, and one museum without rushing."],
+  ["Oslo to the fjords", "Take the scenic rail west and settle into a fjord town for the night."],
+  ["Fjord cruise day", "Spend the day on the water, with short walks in the villages along the route."],
+  ["Bergen harbour and viewpoints", "Walk Bryggen, ride the funicular, and keep dinner close to the harbour."],
+  ["Slow scenic day", "Leave space for weather, a short hike, or a second fjord viewpoint."],
+  ["Depart Norway", "Return toward Oslo or Bergen airport and leave with a wide buffer."],
+];
+
+function buildItinerary(destination: string | undefined, destinationName: string | undefined, nights = 3): ItineraryDay[] {
+  const place = destinationName ?? (destination ? placeName(destination) : undefined) ?? "your destination";
+  const days = Math.min(Math.max(nights, 2), 10);
+  return Array.from({ length: days }, (_, index) => {
+    if (destination === "OSL" && NORWAY_DAYS[index]) {
+      return { day: index + 1, title: NORWAY_DAYS[index][0], plan: NORWAY_DAYS[index][1] };
+    }
+    return {
+      day: index + 1,
+      title: index === 0 ? `Arrive in ${place}` : index === days - 1 ? `Depart ${place}` : `${place} day ${index + 1}`,
+      plan:
+        index === 0
+          ? `Arrive in ${place}, settle in, and keep the first evening light.`
+          : index === days - 1
+            ? `Leave a buffer for the journey home from ${place}.`
+            : `A paced day in ${place}: one local highlight, unhurried meals, and time to wander.`,
+    };
+  });
 }
 
-export function searchTravel(
+function inventoryForSearch(destination: string, destinationName: string, origin?: string, nights?: number): TravelOffer[] {
+  if (cityByCode(destination)) {
+    return INVENTORY.filter((offer) => offer.destination === destination);
+  }
+  return generateDestinationInventory(destination, destinationName, { origin, nights });
+}
+
+export async function searchTravel(
   query: string,
   memory: TravelerMemory,
   attribution: Attribution,
-): SearchResponse {
-  const intent = parseIntent(query, memory.consent ? memory : undefined);
-  const ranked = INVENTORY.filter((offer) => !offer.sponsored)
+): Promise<SearchResponse> {
+  const intent = await resolveIntent(query, memory.consent ? memory : undefined);
+  const destinationName = intent.destinationName ?? placeName(intent.destination);
+  const catalog = intent.destination && destinationName
+    ? inventoryForSearch(intent.destination, destinationName, intent.origin, intent.nights)
+    : [];
+
+  const ranked = catalog
+    .filter((offer) => !offer.sponsored)
     .filter((offer) => intent.productTypes.includes(offer.type))
     .filter((offer) => {
-      if (!intent.destination) return true;
+      if (!intent.destination) return false;
       if (offer.type === "flight") {
         return (
           offer.destination === intent.destination &&
@@ -64,9 +94,15 @@ export function searchTravel(
     .slice(0, 8)
     .map((entry) => entry.offer);
 
-  const sponsored = INVENTORY.filter((offer) => offer.sponsored)
-    .filter((offer) => !intent.destination || offer.destination === intent.destination)
+  const sponsored = catalog
+    .filter((offer) => offer.sponsored)
+    .filter((offer) => Boolean(intent.destination) && offer.destination === intent.destination)
     .slice(0, 2);
+
+  const generatedItinerary = await generateItinerary(query, destinationName, intent.nights ?? 3);
+  const notice = !intent.destination
+    ? "Tell TRAVLS the place you want to visit, and results will follow that request."
+    : undefined;
 
   return {
     sandbox: true,
@@ -74,9 +110,10 @@ export function searchTravel(
     intent,
     results: ranked,
     sponsored,
-    itinerary: buildItinerary(intent.destination, intent.nights ?? 3),
+    itinerary: generatedItinerary ?? buildItinerary(intent.destination, destinationName, intent.nights ?? 3),
     rewards: SANDBOX_REWARDS,
     attribution,
     personalizationApplied: Boolean(memory.consent),
+    notice,
   };
 }

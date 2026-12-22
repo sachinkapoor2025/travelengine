@@ -1,8 +1,9 @@
-import { CITIES, cityByCode } from "./cities";
+import { CITIES, cityByCode, placeName, slugPlace, titlePlace } from "./cities";
 import type { ProductType, TravelOffer } from "./types";
 
 const AIRLINES = ["Emirates", "Etihad", "IndiGo", "Air India", "Qatar Airways", "Singapore Airlines"];
 const HOTEL_STYLES = ["boutique", "beach", "city", "family", "wellness"];
+const GENERATED_HOTEL_STYLES = ["boutique", "city", "design", "family", "wellness"];
 
 function hash(input: string): number {
   return [...input].reduce((acc, char) => (acc * 31 + char.charCodeAt(0)) >>> 0, 7);
@@ -94,6 +95,10 @@ function experienceOffers(): TravelOffer[] {
     ["BKK", "Canal longtail and temple loop", "culture", 38],
     ["JFK", "Brooklyn food crawl", "food", 95],
     ["BLR", "Nandi Hills sunrise drive", "nature", 44],
+    ["OSL", "Oslo fjord evening cruise", "nature", 88],
+    ["OSL", "Bergen Bryggen walking tour", "culture", 42],
+    ["FCO", "Trastevere evening food walk", "food", 64],
+    ["BCN", "Gothic Quarter tapas route", "food", 58],
   ];
 
   return catalog.map(([code, title, tag, price]) => {
@@ -126,6 +131,9 @@ function packageOffers(): TravelOffer[] {
     ["NRT", "Tokyo food and design", 1750, ["food", "city"]],
     ["CDG", "Paris anniversary stay", 1620, ["romance", "culture"]],
     ["SIN", "Singapore family stopover", 1100, ["family", "city"]],
+    ["OSL", "Norway fjord week", 1890, ["nature", "culture"]],
+    ["FCO", "Rome classic week", 1420, ["culture", "food"]],
+    ["BCN", "Barcelona city and coast", 1310, ["food", "city"]],
   ].map(([code, title, price, tags]) => {
     const city = cityByCode(code as string)!;
     return {
@@ -205,8 +213,160 @@ export const INVENTORY: TravelOffer[] = [
   ...SPONSORED,
 ];
 
+const GENERATED_ORIGINS = ["BOM", "DEL", "DXB", "LHR", "SIN"];
+
+function generatedHotel(
+  destination: string,
+  destinationName: string,
+  style: string,
+  nights: number,
+): TravelOffer {
+  const seed = `${destination}-hotel-${style}-${nights}`;
+  const nightly = money(seed, 70, 620);
+  return {
+    id: `gen_htl_${destination}_${style}_${nights}`,
+    type: "hotel",
+    title: `${destinationName} ${style} stay`,
+    subtitle: `${nights} nights · ${destinationName}`,
+    destination,
+    destinationName,
+    price: nightly * nights,
+    currency: "USD",
+    sponsored: false,
+    tags: [style, destinationName.toLowerCase(), "hotel"],
+    summary: `Sandbox ${style} hotel in ${destinationName}, priced as a ${nights}-night stay.`,
+    details: {
+      nightly,
+      nights,
+      rating: 4 + (hash(seed) % 10) / 10,
+      style,
+    },
+    source: "sandbox",
+  };
+}
+
+function generatedExperience(
+  destination: string,
+  destinationName: string,
+  title: string,
+  tag: string,
+  price: number,
+): TravelOffer {
+  return {
+    id: `gen_exp_${destination}_${slugPlace(title)}`,
+    type: "experience",
+    title,
+    subtitle: `${destinationName} · guided`,
+    destination,
+    destinationName,
+    price,
+    currency: "USD",
+    sponsored: false,
+    tags: [tag, destinationName.toLowerCase(), "experience"],
+    summary: `Sandbox experience in ${destinationName}.`,
+    details: { durationHours: 3, tag },
+    source: "sandbox",
+  };
+}
+
+function generatedFlight(
+  origin: string,
+  destination: string,
+  destinationName: string,
+): TravelOffer {
+  const originName = placeName(origin) ?? origin.toUpperCase();
+  const seed = `${origin}-${destination}`;
+  const airline = AIRLINES[hash(seed) % AIRLINES.length];
+  return {
+    id: `gen_flt_${slugPlace(origin)}_${destination}`,
+    type: "flight",
+    title: `${originName} to ${destinationName}`,
+    subtitle: `${airline} · ${hash(seed) % 2 === 0 ? "Nonstop" : "1 stop"}`,
+    origin,
+    destination,
+    destinationName,
+    price: money(seed, 180, 1450),
+    currency: "USD",
+    sponsored: false,
+    tags: [airline.toLowerCase(), destinationName.toLowerCase()],
+    summary: `Sandbox fare from ${originName} to ${destinationName} on ${airline}.`,
+    details: {
+      airline,
+      durationHours: 2 + (hash(seed) % 12),
+      stops: hash(seed) % 2,
+      cabin: "economy",
+    },
+    source: "sandbox",
+  };
+}
+
+export function generateDestinationInventory(
+  destination: string,
+  destinationName: string,
+  options?: { origin?: string; nights?: number },
+): TravelOffer[] {
+  const nights = Math.min(Math.max(options?.nights ?? 3, 1), 14);
+  const origins = [...new Set([options?.origin, ...GENERATED_ORIGINS].filter(Boolean))] as string[];
+  const experiences = [
+    generatedExperience(destination, destinationName, `${destinationName} old town walk`, "culture", money(`${destination}-walk`, 35, 90)),
+    generatedExperience(destination, destinationName, `${destinationName} food trail`, "food", money(`${destination}-food`, 40, 120)),
+    generatedExperience(destination, destinationName, `${destinationName} nature half-day`, "nature", money(`${destination}-nature`, 45, 140)),
+  ];
+
+  return [
+    {
+      id: `gen_pkg_${destination}_${nights}`,
+      type: "package",
+      title: `${destinationName} ${nights}-day escape`,
+      subtitle: `${destinationName} · flights + stay`,
+      destination,
+      destinationName,
+      price: money(`${destination}-pkg-${nights}`, 640, 2400),
+      currency: "USD",
+      sponsored: false,
+      tags: [destinationName.toLowerCase(), "package"],
+      summary: `Sandbox package for ${destinationName}, combining travel and stay.`,
+      details: { nights, includes: "flight + hotel" },
+      source: "sandbox",
+    },
+    ...GENERATED_HOTEL_STYLES.map((style) => generatedHotel(destination, destinationName, style, nights)),
+    ...experiences,
+    ...origins
+      .filter((origin) => origin.toLowerCase() !== destination.toLowerCase())
+      .map((origin) => generatedFlight(origin, destination, destinationName)),
+  ];
+}
+
+function reconstructGeneratedOffer(id: string): TravelOffer | undefined {
+  const hotel = id.match(/^gen_htl_([a-z0-9-]+)_([a-z]+)_(\d+)$/);
+  if (hotel) {
+    const destination = hotel[1];
+    return generatedHotel(destination, titlePlace(destination), hotel[2], Number(hotel[3]));
+  }
+
+  const pack = id.match(/^gen_pkg_([a-z0-9-]+)_(\d+)$/);
+  if (pack) {
+    return generateDestinationInventory(pack[1], titlePlace(pack[1]), { nights: Number(pack[2]) }).find(
+      (offer) => offer.id === id,
+    );
+  }
+
+  const experience = id.match(/^gen_exp_([a-z0-9-]+)_(.+)$/);
+  if (experience) {
+    return generateDestinationInventory(experience[1], titlePlace(experience[1])).find((offer) => offer.id === id);
+  }
+
+  const flight = id.match(/^gen_flt_([a-z0-9-]+)_([a-z0-9-]+)$/);
+  if (flight) {
+    const origin = flight[1].length === 3 ? flight[1].toUpperCase() : flight[1];
+    return generatedFlight(origin, flight[2], titlePlace(flight[2]));
+  }
+
+  return undefined;
+}
+
 export function getOffer(id: string): TravelOffer | undefined {
-  return INVENTORY.find((offer) => offer.id === id);
+  return INVENTORY.find((offer) => offer.id === id) ?? reconstructGeneratedOffer(id);
 }
 
 export function offersByType(type: ProductType): TravelOffer[] {

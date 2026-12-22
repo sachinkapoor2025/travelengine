@@ -12,7 +12,9 @@ export interface City {
 export interface SearchIntent {
   query: string;
   origin?: string;
+  originName?: string;
   destination?: string;
+  destinationName?: string;
   startDate?: string;
   endDate?: string;
   nights?: number;
@@ -58,6 +60,14 @@ export interface SearchResponse {
   rewards: RewardOpportunity[];
   attribution: Attribution;
   personalizationApplied: boolean;
+  notice?: string;
+}
+
+export interface CryptoQuote {
+  asset: "USDT";
+  network: "BSC";
+  amount: number;
+  usdReference: number;
 }
 
 export interface Quote {
@@ -66,10 +76,23 @@ export interface Quote {
   offerTitle: string;
   price: number;
   currency: "USD";
+  crypto: CryptoQuote;
   travelers: number;
   expiresAt: string;
   sandbox: true;
   requiresApproval: true;
+}
+
+export interface CryptoPayment {
+  id: string;
+  bookingId: string;
+  asset: "USDT";
+  network: "BSC";
+  amount: number;
+  depositAddress: string;
+  status: "awaiting_payment" | "paid_sandbox";
+  sandbox: true;
+  label: string;
 }
 
 export interface Booking {
@@ -77,9 +100,11 @@ export interface Booking {
   quoteId: string;
   offerId: string;
   offerTitle: string;
-  status: "initiated";
+  status: "awaiting_payment" | "paid_sandbox";
   price: number;
   currency: "USD";
+  crypto: CryptoQuote;
+  payment: CryptoPayment;
   travelers: number;
   sandbox: true;
   createdAt: string;

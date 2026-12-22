@@ -1,5 +1,5 @@
 import { attributionFromRequest } from "./attribution";
-import { createQuote, initiateBooking, readBooking } from "./commerce";
+import { confirmCryptoPayment, createQuote, initiateBooking, readBooking } from "./commerce";
 import { SANDBOX_REWARDS } from "./rewards";
 import { searchTravel } from "./search";
 import type { TravelerMemory } from "./types";
@@ -38,7 +38,7 @@ export const MCP_TOOLS = [
   {
     name: "initiate_booking",
     description:
-      "Initiate a sandbox booking. Requires explicit traveller approval. Settlement is not live.",
+      "Initiate a sandbox booking. Requires explicit traveller approval. Settlement uses the sandbox crypto gateway.",
     inputSchema: {
       type: "object",
       properties: {
@@ -46,6 +46,19 @@ export const MCP_TOOLS = [
         approved: { type: "boolean" },
       },
       required: ["quoteId", "approved"],
+    },
+  },
+  {
+    name: "confirm_crypto_payment",
+    description:
+      "Confirm a sandbox USDT payment on BSC after traveller approval. No live funds move.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bookingId: { type: "string" },
+        paymentId: { type: "string" },
+      },
+      required: ["bookingId", "paymentId"],
     },
   },
   {
@@ -106,7 +119,7 @@ export async function handleMcp(
     try {
       if (name === "search_travel") {
         return ok(body.id, {
-          content: [{ type: "text", text: JSON.stringify(searchTravel(String(args.query ?? ""), memory, attribution)) }],
+          content: [{ type: "text", text: JSON.stringify(await searchTravel(String(args.query ?? ""), memory, attribution)) }],
         });
       }
       if (name === "get_quote") {
@@ -115,7 +128,7 @@ export async function handleMcp(
         });
       }
       if (name === "generate_itinerary") {
-        const result = searchTravel(String(args.query ?? ""), memory, attribution);
+        const result = await searchTravel(String(args.query ?? ""), memory, attribution);
         return ok(body.id, {
           content: [{ type: "text", text: JSON.stringify({ sandbox: true, itinerary: result.itinerary, intent: result.intent }) }],
         });
@@ -127,6 +140,18 @@ export async function handleMcp(
               type: "text",
               text: JSON.stringify(
                 initiateBooking(String(args.quoteId ?? ""), Boolean(args.approved), attribution),
+              ),
+            },
+          ],
+        });
+      }
+      if (name === "confirm_crypto_payment") {
+        return ok(body.id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                confirmCryptoPayment(String(args.bookingId ?? ""), String(args.paymentId ?? "")),
               ),
             },
           ],

@@ -1,16 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  --ink: #101614;
-  --panel: #18211e;
-  --panel-2: #21302b;
-  --line: rgba(243, 234, 216, 0.12);
-  --cream: #f4ecdc;
-  --muted: #b7c0b8;
-  --gold: #d4b483;
-  --gold-2: #f0d7a8;
-  --teal: #3f8f7c;
-  --danger: #e7a08a;
+  --bg: #f6f3ec;
+  --ink: #1b2420;
+  --panel: #ffffff;
+  --panel-2: #efeae1;
+  --line: rgba(27, 36, 32, 0.12);
+  --cream: #1b2420;
+  --muted: #5c675f;
+  --gold: #8d6a38;
+  --gold-2: #6f5228;
+  --teal: #1f7a68;
+  --danger: #b42318;
+  --button: #d4b483;
 }
 
 @theme inline {
@@ -29,15 +31,13 @@
 html,
 body {
   min-height: 100%;
+  background: var(--bg);
 }
 
 body {
   margin: 0;
-  background:
-    radial-gradient(circle at top left, rgba(63, 143, 124, 0.18), transparent 32%),
-    radial-gradient(circle at 80% 0%, rgba(212, 180, 131, 0.16), transparent 28%),
-    var(--ink);
-  color: var(--cream);
+  background: var(--bg);
+  color: var(--ink);
   font-family: var(--font-outfit), sans-serif;
 }
 

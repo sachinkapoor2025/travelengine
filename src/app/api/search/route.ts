@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   const sessionId = await readOrCreateSessionId();
   const memory = await readMemory();
   const attribution = attributionFromRequest(request, sessionId);
-  const result = searchTravel(query, memory, attribution);
+  const result = await searchTravel(query, memory, attribution);
 
   if (memory.consent) {
     await writeMemory(rememberSearch(memory, result.intent.destination, result.intent.interests));

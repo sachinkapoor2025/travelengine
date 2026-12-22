@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createSpeechRecognition, speechErrorMessage, type SpeechRecognitionLike } from "@/lib/speech";
 import type {
   Booking,
   Quote,
@@ -28,8 +29,12 @@ export function TravelApp() {
   const [selected, setSelected] = useState<TravelOffer | null>(null);
   const [quotingId, setQuotingId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(true);
   const resultsRef = useRef<HTMLElement | null>(null);
   const quoteRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const spokenQueryRef = useRef("");
 
   useEffect(() => {
     fetch("/api/memory")
@@ -42,6 +47,10 @@ export function TravelApp() {
     if (!quote) return;
     quoteRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [quote]);
+
+  useEffect(() => {
+    return () => recognitionRef.current?.stop();
+  }, []);
 
   const offers = useMemo(() => {
     if (!result) return [];
@@ -130,6 +139,53 @@ export function TravelApp() {
     setBooking(data);
   }
 
+  function stopListening() {
+    recognitionRef.current?.stop();
+    setListening(false);
+  }
+
+  function startListening() {
+    if (listening) {
+      stopListening();
+      return;
+    }
+
+    const recognition = createSpeechRecognition();
+    if (!recognition) {
+      setSpeechSupported(false);
+      setError("Speaking is not available in this browser. Type the trip instead.");
+      return;
+    }
+
+    spokenQueryRef.current = "";
+    recognition.lang = navigator.language || "en-US";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((result) => result[0]?.transcript ?? "")
+        .join(" ")
+        .trim();
+      if (!transcript) return;
+      setQuery(transcript);
+      spokenQueryRef.current = transcript;
+    };
+    recognition.onerror = (event) => {
+      setListening(false);
+      if (event.error !== "aborted") setError(speechErrorMessage(event.error));
+    };
+    recognition.onend = () => {
+      setListening(false);
+      const spoken = spokenQueryRef.current.trim();
+      if (spoken) void runSearch(spoken);
+    };
+
+    recognitionRef.current = recognition;
+    setError(null);
+    setListening(true);
+    recognition.start();
+  }
+
   async function downloadItinerary() {
     if (!result) return;
     setDownloading(true);
@@ -208,6 +264,7 @@ export function TravelApp() {
           <label className="text-sm text-[var(--muted)]" htmlFor="trip-query">
             Describe the trip
           </label>
+          <p className="mt-1 text-sm text-[var(--muted)]">Type the trip, or tap Speak and say it.</p>
           <textarea
             id="trip-query"
             value={query}
@@ -215,6 +272,11 @@ export function TravelApp() {
             rows={3}
             className="mt-3 w-full resize-none rounded-2xl border border-[var(--line)] bg-[var(--panel-2)] px-4 py-3 text-lg outline-none focus:border-[var(--gold)]"
           />
+          {listening ? (
+            <p className="mt-2 text-sm text-[var(--gold-2)]" aria-live="polite">
+              Listening… say where you want to go.
+            </p>
+          ) : null}
           <div className="mt-3 flex flex-wrap gap-2">
             {PROMPTS.map((prompt) => (
               <button
@@ -230,14 +292,32 @@ export function TravelApp() {
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => void runSearch()}
-            disabled={loading}
-            className="mt-5 rounded-full bg-[var(--button)] px-5 py-2.5 font-medium text-[var(--ink)] disabled:opacity-60"
-          >
-            {loading ? "Searching sandbox inventory…" : "Search TRAVLS"}
-          </button>
+          <div className="mt-5 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void runSearch()}
+              disabled={loading || listening}
+              className="rounded-full bg-[var(--button)] px-5 py-2.5 font-medium text-[var(--ink)] disabled:opacity-60"
+            >
+              {loading ? "Searching sandbox inventory…" : "Search TRAVLS"}
+            </button>
+            <button
+              type="button"
+              onClick={startListening}
+              disabled={loading || !speechSupported}
+              aria-pressed={listening}
+              className={`rounded-full border px-5 py-2.5 font-medium disabled:opacity-60 ${
+                listening
+                  ? "border-[var(--gold)] bg-[var(--gold)]/15 text-[var(--gold-2)]"
+                  : "border-[var(--line)] text-[var(--ink)]"
+              }`}
+            >
+              {listening ? "Stop listening" : "Speak"}
+            </button>
+          </div>
+          {!speechSupported ? (
+            <p className="mt-2 text-sm text-[var(--muted)]">This browser cannot listen. Type the trip instead.</p>
+          ) : null}
           {error ? <p className="mt-3 text-sm text-[var(--danger)]">{error}</p> : null}
         </div>
 
